@@ -7,8 +7,10 @@ Code and trained models for the paper:
 
 The repository contains the scripts used for data preparation, training and
 evaluation of the compact CNN family for forward-looking sonar (FLS) imagery,
-together with the checkpoints of the 16 full-frame (FF) models reported in the
-paper. The raw sonar recordings are **not** included in this repository.
+the checkpoints of the 16 full-frame (FF) models reported in the paper. The final
+image datasets (training/validation/test splits) and manifests used in the
+experiments are hosted on SharePoint (see [Data](#data)). The raw sonar
+recordings are **not** included in this repository.
 
 ## Repository layout
 
@@ -18,15 +20,14 @@ scripts/
   oculus2avi.py              convert raw .oculus recordings to .avi
   csv_generator.py           build the base video metadata CSV
   sample.py                  trim/resample annotated videos in place
-  make_improved_dataset.py   extract image frames + background class and build train/val/test manifests (paper version)
-  make_dataset.py            earlier variant of the frame extraction script
-  train_final_v2.py          train the compact CNN family (nano/micro/base/large), paper version
-  train_final.py             earlier training script
-  train.py                   early training script
-  test.py                    evaluate a single checkpoint on a manifest
+  make_improved_dataset.py   extract image frames + background class and build train/val/test manifests
+  train_final_v2.py          train the compact CNN family (nano/micro/base/large)
   analyze_frame_positions.py run test inference and analyse failure position inside the annotated window
   check_background_overfit.py background-source overtraining check
   compute_imp_metrics.py     compute paper metrics/tables from the saved predictions
+data/                        (not in the repository; download from SharePoint)
+  dataset_<freq>MHz_<height>m_imp.zip       final train/val/test images for each condition
+  dataset_<freq>Mhz_<height>m_imp.csv       manifests (split, class, label, relative image_path)
 models/
   results_pareto_imp/
     dataset_<freq>Mhz_<height>m_imp/
@@ -36,6 +37,38 @@ models/
 
 Plot-only scripts used to draw figures for the article (e.g. `make_figs_imp.py`)
 are intentionally **not** included.
+
+## Data
+
+The final datasets used for training, validation and testing (image archives and
+CSV manifests) are hosted on SharePoint and are **not** stored in this
+repository because of their size:
+
+<https://pgedupl-my.sharepoint.com/:f:/r/personal/s212033_student_pg_edu_pl/_layouts/15/onedrive.aspx?id=%2Fpersonal%2Fs212033%5Fstudent%5Fpg%5Fedu%5Fpl%2FDocuments%2FPirania%2DFLS&share=cgrxVwfrfwxDSZ9qHKpnUy%2D9EgUCp0QFkIicJB%5FqjLEcHy5uaw>
+
+Download the four archives and the four CSV manifests into `data/` in the
+repository root, then unzip the archives:
+
+```bash
+mkdir -p data
+# copy dataset_*_imp.zip and dataset_*_imp.csv from SharePoint into data/
+for z in data/dataset_*_imp.zip; do unzip "$z" -d data/; done
+```
+
+This creates `data/dataset_<freq>MHz_<height>m_imp/{train,val,test}/...`. The CSV
+manifests already contain the split (`train`/`val`/`test`), class and label for
+every image, and their `image_path` column refers to these extracted folders
+with paths relative to the repository root. Run all commands below from the
+repository root, and pass `--manifest-dir data` to the evaluation scripts.
+
+| Archive | Images | Manifest |
+|---|---:|---|
+| `dataset_1.2MHz_1.5m_imp.zip` | 5500 | `dataset_1.2Mhz_1.5m_imp.csv` |
+| `dataset_1.2MHz_2.5m_imp.zip` | 5750 | `dataset_1.2Mhz_2.5m_imp.csv` |
+| `dataset_2.1MHz_1.5m_imp.zip` | 5750 | `dataset_2.1Mhz_1.5m_imp.csv` |
+| `dataset_2.1MHz_2.5m_imp.zip` | 5750 | `dataset_2.1Mhz_2.5m_imp.csv` |
+
+The manifests are also the input to training (`--csv data/<manifest>.csv`).
 
 ## Requirements
 
@@ -122,9 +155,6 @@ scripts:
 - `dataset_2.1Mhz_1.5m_imp.csv`
 - `dataset_2.1Mhz_2.5m_imp.csv`
 
-`make_dataset.py` is the earlier version of the builder and is kept for
-reference only; the paper results were produced with `make_improved_dataset.py`.
-
 ## Training
 
 The paper models are the four channel-width variants of `CompactModernSonarCNN`
@@ -133,7 +163,7 @@ condition run:
 
 ```bash
 python scripts/train_final_v2.py \
-  --csv dataset_1.2Mhz_1.5m_imp.csv \
+  --csv data/dataset_1.2Mhz_1.5m_imp.csv \
   --models nano,micro,base,large \
   --epochs 1000 --batch-size 32 --lr 1e-4 --img-size 224 \
   --out-root results_pareto_imp
@@ -145,13 +175,13 @@ normalised with mean 0.5 / std 0.5, RandomAffine augmentation (rotation +/-3 deg
 translation 0.02), cross-entropy with label smoothing 0.1, AdamW
 (weight decay 1e-2), 3 warm-up epochs + cosine decay, gradient clipping at
 norm 2.0, and selection of the best checkpoint by validation accuracy.
-`train_final.py` and `train.py` are earlier training scripts kept for reference.
 
 ## Evaluation
 
-All evaluation commands below assume the manifests are in the repository root
-and the checkpoints are in `models/results_pareto_imp` (the layout produced by
-training). Adjust `--manifest-dir` / `--results-dir` as needed.
+All evaluation commands below assume the datasets are unzipped into `data/`,
+the manifests are in `data/`, and the checkpoints are in
+`models/results_pareto_imp`. Adjust `--manifest-dir` / `--results-dir` as
+needed.
 
 ### Per-frame predictions and positional analysis
 
@@ -161,7 +191,7 @@ Runs inference for every config/model and exports per-frame test predictions to
 ```bash
 python scripts/analyze_frame_positions.py \
   --results-dir models/results_pareto_imp \
-  --manifest-dir . \
+  --manifest-dir data \
   --out-dir frame_position_plots_imp
 ```
 
@@ -172,7 +202,7 @@ Reuses the predictions written above (or runs inference if they are missing):
 ```bash
 python scripts/check_background_overfit.py \
   --results-dir models/results_pareto_imp \
-  --manifest-dir . \
+  --manifest-dir data \
   --pred-dir frame_position_plots_imp/predictions \
   --out-dir background_overfit
 ```
@@ -185,15 +215,6 @@ error taxonomy and recurring object-to-object confusions):
 
 ```bash
 python scripts/compute_imp_metrics.py
-```
-
-### Single-checkpoint test evaluation
-
-```bash
-python scripts/test.py \
-  --csv dataset_1.2Mhz_1.5m_imp.csv \
-  --checkpoint models/results_pareto_imp/dataset_1.2Mhz_1.5m_imp/large/best.pth \
-  --batch_size 32
 ```
 
 ## Trained models
