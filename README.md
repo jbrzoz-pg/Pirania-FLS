@@ -1,1 +1,215 @@
 # Pirania-FLS
+
+Code and trained models for the paper:
+
+> **Recognition of Mine Type and Approach Direction in Forward-Looking Sonar Imagery: Experiments on Real Data and Implications for the Design of AI-Based Autonomy**
+> Jan Brzozowski, Piotr Kaliński, Andrzej Kaliński, Tomasz Sauer, Andrzej Chybicki
+
+The repository contains the scripts used for data preparation, training and
+evaluation of the compact CNN family for forward-looking sonar (FLS) imagery,
+together with the checkpoints of the 16 full-frame (FF) models reported in the
+paper. The raw sonar recordings are **not** included in this repository.
+
+## Repository layout
+
+```
+pyproject.toml, uv.lock      Python dependencies
+scripts/
+  oculus2avi.py              convert raw .oculus recordings to .avi
+  csv_generator.py           build the base video metadata CSV
+  sample.py                  trim/resample annotated videos in place
+  make_improved_dataset.py   extract image frames + background class and build train/val/test manifests (paper version)
+  make_dataset.py            earlier variant of the frame extraction script
+  train_final_v2.py          train the compact CNN family (nano/micro/base/large), paper version
+  train_final.py             earlier training script
+  train.py                   early training script
+  test.py                    evaluate a single checkpoint on a manifest
+  analyze_frame_positions.py run test inference and analyse failure position inside the annotated window
+  check_background_overfit.py background-source overtraining check
+  compute_imp_metrics.py     compute paper metrics/tables from the saved predictions
+models/
+  results_pareto_imp/
+    dataset_<freq>Mhz_<height>m_imp/
+      <nano|micro|base|large>/best.pth
+      pareto_results.csv
+```
+
+Plot-only scripts used to draw figures for the article (e.g. `make_figs_imp.py`)
+are intentionally **not** included.
+
+## Requirements
+
+- Python 3.12+
+- Dependencies listed in `pyproject.toml` (`torch`, `torchvision`, `matplotlib`,
+  `scikit-learn`, `scikit-image`, `oculus-python`, ...); the scripts also import
+  `opencv-python` (`cv2`), `pandas` and `numpy`
+- For converting `.oculus` files: the `bps_oculus_io` tool (invoked via `uv run`
+  in `oculus2avi.py`)
+- A CUDA GPU is recommended for training; evaluation also runs on CPU.
+
+With [uv](https://docs.astral.sh/uv/):
+
+```bash
+uv sync
+# run the scripts from the repository root, e.g.:
+uv run python scripts/train_final_v2.py --help
+```
+
+## Data preparation
+
+The original recordings are assumed to be available locally. Paths in the
+scripts are relative to the working directory unless stated otherwise.
+
+### 1. Convert Oculus recordings to AVI
+
+```bash
+python scripts/oculus2avi.py /path/to/oculus_files /path/to/avi_files
+```
+
+### 2. Build the video metadata CSV
+
+Edit `DATA_DIR` in `scripts/csv_generator.py` to point to the directory with the
+converted AVI files (it originally used a Windows path), then run:
+
+```bash
+python scripts/csv_generator.py   # writes dataset.csv
+```
+
+The script parses frequency, height and object/angle from file names and writes
+columns `filepath`, `filename`, `object`, `angle`, `frequency_mhz`, `height_m`,
+`num_frames`, `width`, `height_px`, `class_name`, `label`.
+
+### 3. Annotate object visibility
+
+For every recording, add `start` and `end` columns (seconds) delimiting the
+interval in which the object is visible. Recordings in which the object never
+appears are marked with `start = end = 0`; they are dropped automatically by
+the dataset builder. Save the result as a *trimmed* CSV, e.g.
+`dataset_1.2Mhz_1.5m_trimmed.csv`.
+
+If the videos need to be trimmed/resampled to a uniform frame count (in place,
+**destructive**):
+
+```bash
+python scripts/sample.py --csv dataset_1.2Mhz_1.5m_trimmed.csv
+```
+
+### 4. Build the image dataset and manifests
+
+`make_improved_dataset.py` samples 250 frames per object class (150/50/50
+train/val/test), adds a `background` class of 2500 frames sampled from outside
+all annotated windows (`f < 0.75 * start` or `f > 1.25 * end`) split
+1500/500/500, and writes the image folders plus the manifest CSV. Run it once
+per condition, for example:
+
+```bash
+# 1.2 MHz, 1.5 m
+python scripts/make_improved_dataset.py \
+  --csv dataset_1.2Mhz_1.5m_trimmed.csv \
+  --out-dir dataset_1.2MHz_1.5m_imp \
+  --out-csv dataset_1.2Mhz_1.5m_imp.csv \
+  --alt 1.5 --seed 42
+
+# repeat with --alt 2.5 for 1.2 MHz / 2.5 m and the corresponding CSVs for 2.1 MHz
+```
+
+Expected manifests are named after the configuration and must lie in the same
+directory (or be passed via `--manifest-dir`) when running the evaluation
+scripts:
+
+- `dataset_1.2Mhz_1.5m_imp.csv`
+- `dataset_1.2Mhz_2.5m_imp.csv`
+- `dataset_2.1Mhz_1.5m_imp.csv`
+- `dataset_2.1Mhz_2.5m_imp.csv`
+
+`make_dataset.py` is the earlier version of the builder and is kept for
+reference only; the paper results were produced with `make_improved_dataset.py`.
+
+## Training
+
+The paper models are the four channel-width variants of `CompactModernSonarCNN`
+(`nano`, `micro`, `base`, `large`) defined in `scripts/train_final_v2.py`. For each
+condition run:
+
+```bash
+python scripts/train_final_v2.py \
+  --csv dataset_1.2Mhz_1.5m_imp.csv \
+  --models nano,micro,base,large \
+  --epochs 1000 --batch-size 32 --lr 1e-4 --img-size 224 \
+  --out-root results_pareto_imp
+```
+
+This writes `results_pareto_imp/<manifest_stem>/<model>/best.pth` and
+`pareto_results.csv`. Hyperparameters match the paper: input 224x224 greyscale
+normalised with mean 0.5 / std 0.5, RandomAffine augmentation (rotation +/-3 deg,
+translation 0.02), cross-entropy with label smoothing 0.1, AdamW
+(weight decay 1e-2), 3 warm-up epochs + cosine decay, gradient clipping at
+norm 2.0, and selection of the best checkpoint by validation accuracy.
+`train_final.py` and `train.py` are earlier training scripts kept for reference.
+
+## Evaluation
+
+All evaluation commands below assume the manifests are in the repository root
+and the checkpoints are in `models/results_pareto_imp` (the layout produced by
+training). Adjust `--manifest-dir` / `--results-dir` as needed.
+
+### Per-frame predictions and positional analysis
+
+Runs inference for every config/model and exports per-frame test predictions to
+`frame_position_plots_imp/predictions/<config>/<model>.csv`:
+
+```bash
+python scripts/analyze_frame_positions.py \
+  --results-dir models/results_pareto_imp \
+  --manifest-dir . \
+  --out-dir frame_position_plots_imp
+```
+
+### Background-source overtraining check
+
+Reuses the predictions written above (or runs inference if they are missing):
+
+```bash
+python scripts/check_background_overfit.py \
+  --results-dir models/results_pareto_imp \
+  --manifest-dir . \
+  --pred-dir frame_position_plots_imp/predictions \
+  --out-dir background_overfit
+```
+
+### Paper metrics and tables
+
+`compute_imp_metrics.py` reads `frame_position_plots_imp/predictions` and writes
+CSV tables into `docs/imp_metrics` (accuracy, per-class recall, position,
+error taxonomy and recurring object-to-object confusions):
+
+```bash
+python scripts/compute_imp_metrics.py
+```
+
+### Single-checkpoint test evaluation
+
+```bash
+python scripts/test.py \
+  --csv dataset_1.2Mhz_1.5m_imp.csv \
+  --checkpoint models/results_pareto_imp/dataset_1.2Mhz_1.5m_imp/large/best.pth \
+  --batch_size 32
+```
+
+## Trained models
+
+`models/results_pareto_imp/` contains all 16 full-frame checkpoints
+(4 conditions x 4 widths, `best.pth`), plus the per-condition `pareto_results.csv`
+with parameter counts and accuracies. The four conditions are:
+
+| Directory | Frequency | Height |
+|---|---|---|
+| `dataset_1.2Mhz_1.5m_imp` | 1.2 MHz | 1.5 m |
+| `dataset_1.2Mhz_2.5m_imp` | 1.2 MHz | 2.5 m |
+| `dataset_2.1Mhz_1.5m_imp` | 2.1 MHz | 1.5 m |
+| `dataset_2.1Mhz_2.5m_imp` | 2.1 MHz | 2.5 m |
+
+Each checkpoint is a `state_dict` for `CompactModernSonarCNN` from
+`scripts/train_final_v2.py` with the width tuple selected by model name
+(`nano` 8/16/24/32, `micro` 12/24/48/80, `base` 16/32/64/128,
+`large` 32/64/128/256) and `num_classes` taken from the manifest.

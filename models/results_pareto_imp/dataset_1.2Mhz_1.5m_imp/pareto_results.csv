@@ -1,0 +1,5 @@
+model,params,val_acc,test_acc,out_dir
+nano,4975,0.8481818181818181,0.8309090909090909,results_pareto_imp/dataset_1.2Mhz_1.5m_imp/nano
+micro,18267,0.9681818181818181,0.9554545454545454,results_pareto_imp/dataset_1.2Mhz_1.5m_imp/micro
+base,36773,0.9754545454545455,0.9772727272727273,results_pareto_imp/dataset_1.2Mhz_1.5m_imp/base
+large,138045,0.9972727272727273,0.990909090909091,results_pareto_imp/dataset_1.2Mhz_1.5m_imp/large
