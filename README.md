@@ -7,7 +7,9 @@ Code and trained models for the paper:
 
 The repository contains the scripts used for data preparation, training and
 evaluation of the compact CNN family for forward-looking sonar (FLS) imagery,
-the checkpoints of the 16 full-frame (FF) models reported in the paper. The final
+the checkpoints of the 16 full-frame (FF) models reported in the paper, and the
+object-crop (OC) pipeline with its five cross-validation ResNet18 checkpoints
+(see [Object-crop (OC) pipeline](#object-crop-oc-pipeline)). The final
 image datasets (training/validation/test splits) and manifests used in the
 experiments are hosted on SharePoint (see [Data](#data)). The raw sonar
 recordings are **not** included in this repository.
@@ -25,6 +27,10 @@ scripts/
   analyze_frame_positions.py run test inference and analyse failure position inside the annotated window
   check_background_overfit.py background-source overtraining check
   compute_imp_metrics.py     compute paper metrics/tables from the saved predictions
+  oculus2frames.py           OC: export fan-view frames + manifest from raw .oculus recordings
+  annotate_boxes.py          OC: manual box annotation and YOLO pre-annotation
+  make_crop_dataset.py       OC: cut 3x3 m object crops (224x224 px) around the boxes
+  train_oc_resnet18.py       OC: train/evaluate ResNet18 with 5-fold cross-validation
 data/                        (not in the repository; download from SharePoint)
   dataset_<freq>MHz_<height>m_imp.zip       final train/val/test images for each condition
   dataset_<freq>Mhz_<height>m_imp.csv       manifests (split, class, label, relative image_path)
@@ -33,6 +39,11 @@ models/
     dataset_<freq>Mhz_<height>m_imp/
       <nano|micro|base|large>/best.pth
       pareto_results.csv
+  results_oc_cv/
+    fold<1-5>/best.pth       OC ResNet18 checkpoints (one per cross-validation fold)
+    cv_folds.csv
+  results_oc_detector/
+    best.pt                  single-class YOLO detector used for box pre-annotation
 ```
 
 Plot-only scripts used to draw figures for the article (e.g. `make_figs_imp.py`)
@@ -74,8 +85,9 @@ The manifests are also the input to training (`--csv data/<manifest>.csv`).
 
 - Python 3.12+
 - Dependencies listed in `pyproject.toml` (`torch`, `torchvision`, `matplotlib`,
-  `scikit-learn`, `scikit-image`, `oculus-python`, ...); the scripts also import
-  `opencv-python` (`cv2`), `pandas` and `numpy`
+  `scikit-learn`, `scikit-image`, `opencv-python`, `pandas`, `numpy`,
+  `oculus-python`, ...); `ultralytics` is needed only for
+  `annotate_boxes.py preannotate`
 - For converting `.oculus` files: the `bps_oculus_io` tool (invoked via `uv run`
   in `oculus2avi.py`)
 - A CUDA GPU is recommended for training; evaluation also runs on CPU.
@@ -217,6 +229,74 @@ error taxonomy and recurring object-to-object confusions):
 python scripts/compute_imp_metrics.py
 ```
 
+## Object-crop (OC) pipeline
+
+In the OC configuration the classifier receives a 3x3 m crop centred on the
+object, resized to 224x224 px, and predicts one of 9 classes: `manta` and
+`rockan_<angle>` for eight approach angles (0-315 deg in 45 deg steps). The
+data are the 38 recordings of the Rockan series and of the Manta standing on its
+base (`manta2_*` recordings are skipped). The frames and crops are derived from
+the raw recordings and are **not** included in this repository.
+
+The 225 deg Rockan recordings are named `..._215` in the original data
+(transcription error); the scripts map them to the class `rockan_225`.
+
+### 1. Export frames from the recordings
+
+```bash
+python scripts/oculus2frames.py --recordings /path/to/oculus_files --out data/oc_frames
+```
+
+Reads the raw polar data from `.oculus` files and writes fan-view frames every
+1 s (from 6 s) to `data/oc_frames/images/`, plus `manifest.csv` with the class,
+time and sonar settings of every frame.
+
+### 2. Annotate bounding boxes
+
+Part of the frames is annotated by hand, a single-class YOLO detector trained on
+these boxes proposes boxes for the remaining frames, and the proposals are then
+reviewed:
+
+```bash
+python scripts/annotate_boxes.py manual      --root data/oc_frames --filter manta --stride 4
+python scripts/annotate_boxes.py preannotate --root data/oc_frames --filter manta
+python scripts/annotate_boxes.py manual      --root data/oc_frames --filter manta --redo
+```
+
+Labels are written in YOLO format to `data/oc_frames/labels/`; boxes proposed by
+the detector are listed in `labels_auto.txt`. The detector used in the paper is
+`models/results_oc_detector/best.pt` (pass it with `--weights` to skip training).
+
+### 3. Build the crop dataset
+
+```bash
+python scripts/make_crop_dataset.py --root data/oc_frames \
+  --out data/dataset_crops_60_20_20 --val 0.2 --test 0.2
+```
+
+Writes 442 crops in the ImageFolder layout (`{train,val,test}/<class>/*.png`)
+and `crops_manifest.csv` with the source frame and box of every crop. The folder
+split is made per recording; it is used only by `--split folders` below.
+
+### 4. Train and evaluate ResNet18
+
+```bash
+python scripts/train_oc_resnet18.py --data data/dataset_crops_60_20_20 --out results_oc_cv
+```
+
+Runs stratified 5-fold cross-validation over all crops (in fold k: test = part
+k, validation = part k+1, training = the remaining three parts), so every crop is
+tested exactly once. Hyperparameters match the paper: ResNet18 pre-trained on
+ImageNet with a single-channel first convolution, dropout 0.3, cross-entropy with
+class weights and label smoothing 0.05, AdamW (lr 3e-4, weight decay 1e-4),
+cosine annealing, batch size 32, 30 epochs, seed 42 (42 + k in fold k), and no
+rotations or flips in augmentation (they would change the approach angle). The
+script writes `fold<k>/best.pth`, `cv_folds.csv`, the confusion matrix,
+an object x angle accuracy table, a classification report and per-crop
+predictions. Expected result: 82.8% for the joint type-angle label and 95.3% for
+the object type alone (mean over folds; a re-run on a different device can
+differ by a single crop).
+
 ## Trained models
 
 `models/results_pareto_imp/` contains all 16 full-frame checkpoints
@@ -234,3 +314,12 @@ Each checkpoint is a `state_dict` for `CompactModernSonarCNN` from
 `scripts/train_final_v2.py` with the width tuple selected by model name
 (`nano` 8/16/24/32, `micro` 12/24/48/80, `base` 16/32/64/128,
 `large` 32/64/128/256) and `num_classes` taken from the manifest.
+
+`models/results_oc_cv/` contains the five OC checkpoints (`fold1`-`fold5`,
+one per cross-validation fold) and `cv_folds.csv` with the validation and test
+accuracy of every fold plus their mean and standard deviation. Each checkpoint
+is a dictionary with `state_dict` (for `build_model` in
+`scripts/train_oc_resnet18.py`), `classes` and `img_size`. All five are needed
+to reproduce the reported result, because each crop is evaluated by the model of
+the fold in which it was a test crop. `models/results_oc_detector/best.pt` is
+the Ultralytics YOLO detector used for box pre-annotation.

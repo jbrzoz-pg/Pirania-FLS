@@ -6,11 +6,15 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "matplotlib>=3.11.2",
+    "numpy>=2.0",
     "oculus-python>=0.0.2a1",
+    "opencv-python>=4.10",
+    "pandas>=2.2",
     "pillow>=12.3.0",
     "scikit-image>=0.26.0",
     "scikit-learn>=1.9.1",
     "torch>=2.14.0",
     "torchvision>=0.29.0",
     "tqdm>=4.70.1",
+    "ultralytics>=8.3",
 ]
